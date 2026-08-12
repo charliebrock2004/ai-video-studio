@@ -1,4 +1,6 @@
+import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { userSettings, users } from "@/db/schema";
 import { clientIp, conflict, json, route } from "@/lib/api/http";
 import { enforceRateLimit, RATE_LIMITS } from "@/lib/api/rateLimit";
 import { hashPassword } from "@/lib/auth/password";
@@ -11,19 +13,23 @@ export const POST = route(async (request: Request) => {
 
   const { email, password, name } = signUpSchema.parse(await request.json());
 
-  const existing = await db.user.findUnique({ where: { email } });
+  const existing = await db.query.users.findFirst({
+    where: eq(users.email, email),
+  });
   if (existing) throw conflict("An account with that email already exists.");
 
-  const user = await db.$transaction(async (tx) => {
-    const created = await tx.user.create({
-      data: {
-        email,
-        name: name ?? null,
-        passwordHash: await hashPassword(password),
-        settings: { create: {} },
-        creditBalance: { create: {} },
-      },
-    });
+  const passwordHash = await hashPassword(password);
+
+  const user = await db.transaction(async (tx) => {
+    const [created] = await tx
+      .insert(users)
+      .values({ email, name: name ?? null, passwordHash })
+      .returning();
+
+    if (!created) throw conflict("An account with that email already exists.");
+
+    await tx.insert(userSettings).values({ userId: created.id });
+    // Creates the balance row and records the welcome grant in the ledger.
     await signupGrant(created.id, tx);
     return created;
   });

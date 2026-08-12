@@ -3,7 +3,9 @@ import { AppShell } from "@/components/shell/AppShell";
 import { SessionProvider } from "@/components/session/SessionProvider";
 import { getSessionUser } from "@/lib/auth/session";
 import { getBalance } from "@/lib/credits";
+import { count, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { userSettings, videoGenerations } from "@/db/schema";
 import { providerSummaries } from "@/lib/providers/registry";
 import { PRICING } from "@/lib/domain/pricing";
 
@@ -19,19 +21,28 @@ export default async function AppLayout({
   const user = await getSessionUser();
   if (!user) redirect("/signin");
 
-  const [credits, settings, counts] = await Promise.all([
-    getBalance(user.id),
-    db.userSettings.upsert({
-      where: { userId: user.id },
-      create: { userId: user.id },
-      update: {},
-    }),
-    db.videoGeneration.groupBy({
-      by: ["status"],
-      where: { userId: user.id },
-      _count: { _all: true },
-    }),
-  ]);
+  const credits = await getBalance(user.id);
+
+  const [settingsRow] = await db
+    .insert(userSettings)
+    .values({ userId: user.id })
+    .onConflictDoUpdate({
+      target: userSettings.userId,
+      // No-op update so the existing row is returned rather than nothing.
+      set: { userId: user.id },
+    })
+    .returning();
+
+  // The upsert always returns a row; this keeps the type non-optional.
+  if (!settingsRow) throw new Error("Could not load user settings.");
+  const settings = settingsRow;
+
+  const statusCounts = await db
+    .select({ status: videoGenerations.status, total: count() })
+    .from(videoGenerations)
+    .where(eq(videoGenerations.userId, user.id))
+    .groupBy(videoGenerations.status);
+
 
   return (
     <SessionProvider
@@ -46,7 +57,7 @@ export default async function AppLayout({
         providers: providerSummaries(),
         pricing: PRICING,
         counts: Object.fromEntries(
-          counts.map((row) => [row.status, row._count._all]),
+          statusCounts.map((row) => [row.status, row.total]),
         ),
       }}
     >

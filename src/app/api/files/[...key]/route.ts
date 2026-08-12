@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { storedAssets } from "@/db/schema";
 import { forbidden, notFound, requireUser, route } from "@/lib/api/http";
 import { storage } from "@/lib/storage";
 
@@ -32,7 +34,9 @@ export const GET = route(
     const { key: segments } = await context.params;
     const key = segments.map(decodeURIComponent).join("/");
 
-    const asset = await db.storedAsset.findUnique({ where: { key } });
+    const asset = await db.query.storedAssets.findFirst({
+      where: eq(storedAssets.key, key),
+    });
     if (!asset) throw notFound("That file no longer exists.");
     if (asset.userId !== user.id) throw forbidden();
 

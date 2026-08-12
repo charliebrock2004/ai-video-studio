@@ -1,6 +1,9 @@
+import { and, eq, gt, lt } from "drizzle-orm";
+import { count } from "drizzle-orm";
 import { tooManyRequests } from "@/lib/api/http";
 import { isServerless } from "@/lib/config";
 import { db } from "@/lib/db";
+import { rateLimitHits } from "@/db/schema";
 
 /**
  * Sliding-window rate limiter.
@@ -50,20 +53,25 @@ class DatabaseStore implements RateLimitStore {
   async hit(key: string, windowMs: number): Promise<number> {
     const cutoff = new Date(Date.now() - windowMs);
 
-    await db.rateLimitHit.create({ data: { bucket: key } });
-    const count = await db.rateLimitHit.count({
-      where: { bucket: key, createdAt: { gt: cutoff } },
-    });
+    await db.insert(rateLimitHits).values({ bucket: key });
+    const [row] = await db
+      .select({ hits: count() })
+      .from(rateLimitHits)
+      .where(
+        and(eq(rateLimitHits.bucket, key), gt(rateLimitHits.createdAt, cutoff)),
+      );
+    const hits = row?.hits ?? 0;
 
     // Opportunistic pruning keeps the table small without a scheduled job.
     // Sampled so it is not run on every request.
     if (Math.random() < 0.02) {
-      await db.rateLimitHit
-        .deleteMany({ where: { createdAt: { lt: cutoff } } })
+      await db
+        .delete(rateLimitHits)
+        .where(lt(rateLimitHits.createdAt, cutoff))
         .catch(() => {});
     }
 
-    return count;
+    return hits;
   }
 }
 

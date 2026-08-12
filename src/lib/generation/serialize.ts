@@ -1,4 +1,4 @@
-import type { VideoGeneration } from "@prisma/client";
+import type { VideoGeneration } from "@/db/schema";
 import type {
   AspectRatio,
   CameraMove,

@@ -3,7 +3,9 @@ import { DashboardRecent } from "@/components/dashboard/DashboardRecent";
 import { IconBolt, IconFilm, IconHeart, IconSparkle } from "@/components/ui/icons";
 import { getSessionUser } from "@/lib/auth/session";
 import { getBalance } from "@/lib/credits";
+import { and, count, desc, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { favorites, videoGenerations } from "@/db/schema";
 import { toGenerationDto } from "@/lib/generation/serialize";
 import { reapStaleGenerations } from "@/lib/generation/service";
 import { defaultProviderId, getProvider } from "@/lib/providers/registry";
@@ -17,27 +19,46 @@ export default async function DashboardPage() {
 
   await reapStaleGenerations(user.id);
 
-  const [balance, total, completed, favorites, recent, running] =
+  const [balance, totalRows, completedRows, favoriteRows, recent, running] =
     await Promise.all([
       getBalance(user.id),
-      db.videoGeneration.count({ where: { userId: user.id } }),
-      db.videoGeneration.count({
-        where: { userId: user.id, status: "COMPLETED" },
+      db
+        .select({ value: count() })
+        .from(videoGenerations)
+        .where(eq(videoGenerations.userId, user.id)),
+      db
+        .select({ value: count() })
+        .from(videoGenerations)
+        .where(
+          and(
+            eq(videoGenerations.userId, user.id),
+            eq(videoGenerations.status, "COMPLETED"),
+          ),
+        ),
+      db
+        .select({ value: count() })
+        .from(favorites)
+        .where(eq(favorites.userId, user.id)),
+      db.query.videoGenerations.findMany({
+        where: eq(videoGenerations.userId, user.id),
+        orderBy: [desc(videoGenerations.createdAt)],
+        limit: 8,
+        with: { favorite: { columns: { id: true } } },
       }),
-      db.favorite.count({ where: { userId: user.id } }),
-      db.videoGeneration.findMany({
-        where: { userId: user.id },
-        orderBy: { createdAt: "desc" },
-        take: 8,
-        include: { favorite: { select: { id: true } } },
-      }),
-      db.videoGeneration.findMany({
-        where: { userId: user.id, status: { in: ["QUEUED", "PROCESSING"] } },
-        orderBy: { createdAt: "desc" },
-        take: 6,
-        include: { favorite: { select: { id: true } } },
+      db.query.videoGenerations.findMany({
+        where: and(
+          eq(videoGenerations.userId, user.id),
+          inArray(videoGenerations.status, ["QUEUED", "PROCESSING"]),
+        ),
+        orderBy: [desc(videoGenerations.createdAt)],
+        limit: 6,
+        with: { favorite: { columns: { id: true } } },
       }),
     ]);
+
+  const total = totalRows[0]?.value ?? 0;
+  const completed = completedRows[0]?.value ?? 0;
+  const favoriteCount = favoriteRows[0]?.value ?? 0;
 
   const providerId = defaultProviderId();
   const provider = providerId ? getProvider(providerId) : null;
@@ -77,7 +98,7 @@ export default async function DashboardPage() {
         <Stat label="Credits" value={balance.available} icon={<IconBolt />} />
         <Stat label="Generations" value={total} icon={<IconFilm />} />
         <Stat label="Completed" value={completed} icon={<IconFilm />} />
-        <Stat label="Favourites" value={favorites} icon={<IconHeart />} />
+        <Stat label="Favourites" value={favoriteCount} icon={<IconHeart />} />
       </div>
 
       <div
@@ -121,8 +142,8 @@ export default async function DashboardPage() {
       </div>
 
       <DashboardRecent
-        recent={recent.map(toGenerationDto)}
-        running={running.map(toGenerationDto)}
+        recent={recent.map((row) => toGenerationDto({ ...row, favorite: row.favorite ?? null }))}
+        running={running.map((row) => toGenerationDto({ ...row, favorite: row.favorite ?? null }))}
       />
     </div>
   );

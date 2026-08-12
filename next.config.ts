@@ -3,10 +3,9 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   reactStrictMode: true,
 
-  // Prisma ships a native query engine. Bundling it breaks the binary lookup at
-  // runtime, so it must stay external and be traced into the serverless
-  // function as a real file.
-  serverExternalPackages: ["@prisma/client", "prisma"],
+  // The Netlify database driver opens real TCP sockets, so it must stay
+  // external rather than being bundled into the server chunks.
+  serverExternalPackages: ["@netlify/database", "pg"],
 
   // Videos and reference images are served from our own authorized route (which
   // redirects to a signed object-store URL in production), so no remote hosts

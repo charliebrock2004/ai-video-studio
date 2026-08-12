@@ -1,6 +1,8 @@
 import { LibraryView } from "@/components/library/LibraryView";
 import { getSessionUser } from "@/lib/auth/session";
+import { desc, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { videoGenerations } from "@/db/schema";
 import { toGenerationDto } from "@/lib/generation/serialize";
 import { reapStaleGenerations } from "@/lib/generation/service";
 
@@ -15,11 +17,11 @@ export default async function VideosPage() {
 
   await reapStaleGenerations(user.id);
 
-  const rows = await db.videoGeneration.findMany({
-    where: { userId: user.id },
-    orderBy: { createdAt: "desc" },
-    take: PAGE_SIZE + 1,
-    include: { favorite: { select: { id: true } } },
+  const rows = await db.query.videoGenerations.findMany({
+    where: eq(videoGenerations.userId, user.id),
+    orderBy: [desc(videoGenerations.createdAt)],
+    limit: PAGE_SIZE + 1,
+    with: { favorite: { columns: { id: true } } },
   });
 
   const hasMore = rows.length > PAGE_SIZE;
@@ -29,7 +31,7 @@ export default async function VideosPage() {
     <LibraryView
       title="My Videos"
       description="Everything you've generated, newest first."
-      initial={page.map(toGenerationDto)}
+      initial={page.map((row) => toGenerationDto({ ...row, favorite: row.favorite ?? null }))}
       initialCursor={hasMore ? (page[page.length - 1]?.id ?? null) : null}
     />
   );

@@ -1,4 +1,6 @@
+import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { passwordResetTokens, users } from "@/db/schema";
 import { badRequest, clientIp, json, route } from "@/lib/api/http";
 import { enforceRateLimit, RATE_LIMITS } from "@/lib/api/rateLimit";
 import { hashPassword } from "@/lib/auth/password";
@@ -10,24 +12,28 @@ export const POST = route(async (request: Request) => {
 
   const { token, password } = performResetSchema.parse(await request.json());
 
-  const record = await db.passwordResetToken.findUnique({
-    where: { tokenHash: hashToken(token) },
+  const record = await db.query.passwordResetTokens.findFirst({
+    where: eq(passwordResetTokens.tokenHash, hashToken(token)),
   });
 
   if (!record || record.usedAt || record.expiresAt.getTime() < Date.now()) {
     throw badRequest("That reset link is invalid or has expired.");
   }
 
-  await db.$transaction([
-    db.user.update({
-      where: { id: record.userId },
-      data: { passwordHash: await hashPassword(password) },
-    }),
-    db.passwordResetToken.update({
-      where: { id: record.id },
-      data: { usedAt: new Date() },
-    }),
-  ]);
+  const passwordHash = await hashPassword(password);
+
+  // Both writes must land together: a consumed token with an unchanged
+  // password would lock the user out of their own reset link.
+  await db.transaction(async (tx) => {
+    await tx
+      .update(users)
+      .set({ passwordHash })
+      .where(eq(users.id, record.userId));
+    await tx
+      .update(passwordResetTokens)
+      .set({ usedAt: new Date() })
+      .where(eq(passwordResetTokens.id, record.id));
+  });
 
   // A reset means "I may have been compromised" — drop every existing session.
   await destroyAllSessions(record.userId);

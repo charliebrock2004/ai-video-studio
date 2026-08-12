@@ -1,4 +1,6 @@
+import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { passwordResetTokens, users } from "@/db/schema";
 import { clientIp, json, route } from "@/lib/api/http";
 import { enforceRateLimit, RATE_LIMITS } from "@/lib/api/rateLimit";
 import { createResetToken } from "@/lib/auth/session";
@@ -12,17 +14,15 @@ export const POST = route(async (request: Request) => {
   await enforceRateLimit(RATE_LIMITS.passwordReset, clientIp(request));
 
   const { email } = requestResetSchema.parse(await request.json());
-  const user = await db.user.findUnique({ where: { email } });
+  const user = await db.query.users.findFirst({ where: eq(users.email, email) });
 
   // Always answer identically so this endpoint cannot enumerate accounts.
   if (user) {
     const { token, tokenHash } = createResetToken();
-    await db.passwordResetToken.create({
-      data: {
-        userId: user.id,
-        tokenHash,
-        expiresAt: new Date(Date.now() + TTL_MS),
-      },
+    await db.insert(passwordResetTokens).values({
+      userId: user.id,
+      tokenHash,
+      expiresAt: new Date(Date.now() + TTL_MS),
     });
 
     const base = appUrl();

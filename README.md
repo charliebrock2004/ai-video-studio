@@ -12,15 +12,18 @@ variables, not a rewrite.
 
 ## Quick start
 
-Requires Node 20+ and a PostgreSQL database (local, or a free Neon/Supabase
-instance).
+Requires Node 20+ and the Netlify CLI. The database is provisioned
+automatically — there is no connection string to create or configure.
 
 ```bash
 npm install
-cp .env.example .env      # then set DATABASE_URL and AUTH_SECRET
-npm run db:migrate        # create the schema
-npm run dev               # http://localhost:3000
+cp .env.example .env      # then set AUTH_SECRET and a video provider
+netlify dev               # provisions the database, then serves on :3000
 ```
+
+`netlify dev` is what wires up Netlify Database locally and applies the
+migrations in `netlify/database/migrations/`. Plain `npm run dev` works for UI
+work but has no database connection.
 
 Visit **`/setup`** at any time — it reports exactly which services are
 connected and which environment variables are still missing.
@@ -54,7 +57,7 @@ To exercise the failure path, include `trigger-failure` anywhere in a prompt.
 |---|---|---|
 | Framework | Next.js 15 (App Router), React 19, TypeScript strict | One deployable unit for UI, API routes and webhooks; secrets stay server-side by construction |
 | Styling | Tailwind CSS v4 with a token-based design system | Every colour, radius and easing is a token in `globals.css`; components never hard-code values |
-| Database | Prisma + PostgreSQL | Required. SQLite cannot work on a serverless host: the deployed filesystem is read-only and instances are discarded, so a file-backed database has nowhere to live |
+| Database | Netlify Database (managed Postgres) + Drizzle ORM | Provisioned and connected by the platform, with an isolated branch per deploy preview. No connection string to manage, and no native query-engine binary to bundle into a function |
 | Auth | Database-backed sessions, bcrypt, httpOnly cookies | ~200 auditable lines, no third-party account required, no beta dependencies |
 | Jobs | Job records + client polling + provider webhooks + a stale-job reaper | No Redis or worker process; nothing can get permanently stuck |
 | Storage | Driver interface: local disk (dev) or any S3-compatible bucket | Generated videos are copied into our own storage, because provider URLs expire |
@@ -69,8 +72,12 @@ GitHub repo to Netlify and set the environment variables below.
 **Build command** (already set by `netlify.toml`):
 
 ```
-prisma generate && prisma migrate deploy && next build
+next build
 ```
+
+There is no database step: Netlify applies `netlify/database/migrations/`
+itself — on production immediately before publishing, and on each deploy
+preview against that branch's own copy of the data.
 
 **Publish directory**: `.next`
 
@@ -78,7 +85,7 @@ prisma generate && prisma migrate deploy && next build
 
 | Setting | Value |
 |---|---|
-| Build command | `prisma generate && prisma migrate deploy && next build` |
+| Build command | `next build` |
 | Publish directory | `.next` |
 | Node version | 20 (set via `NODE_VERSION` in `netlify.toml`) |
 | Plugin | `@netlify/plugin-nextjs` (declared in `netlify.toml`) |
@@ -94,7 +101,7 @@ Set these in **Site configuration → Environment variables**, then redeploy
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `DATABASE_URL` | **Yes** | PostgreSQL connection string. If you install Netlify's Neon extension it provides `NETLIFY_DATABASE_URL` instead, which is also accepted. |
+| *(database)* | **No** | Nothing to set. Netlify Database is provisioned automatically and `@netlify/database` resolves the connection for each environment. |
 | `AUTH_SECRET` | **Yes** | Signs session metadata. Minimum 24 characters. |
 | `VIDEO_PROVIDER` | **Yes** | `fal`, `replicate`, `runway`, `luma`, `custom`, or `mock`. |
 | Provider API key | **Yes** | The key matching `VIDEO_PROVIDER` — see the table below. |
@@ -132,6 +139,11 @@ checked on every request before a signed URL is issued.
 ## Architecture
 
 ```
+db/
+  schema.ts          Drizzle schema — the single definition of every table
+netlify/
+  database/
+    migrations/      SQL applied automatically by Netlify on deploy
 src/
   app/
     (auth)/            sign in, sign up, forgot / reset password
@@ -283,13 +295,11 @@ fetch.
 | Command | Purpose |
 |---|---|
 | `npm run dev` | Development server |
-| `npm run build` | Production build (runs `prisma generate`) |
+| `npm run build` | Production build |
 | `npm start` | Serve the production build |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm run db:migrate` | Create/apply a migration (development) |
-| `npm run db:deploy` | Apply pending migrations (production/CI) |
-| `npm run db:studio` | Prisma Studio |
+| `npm run db:seed` | Create the demo account (run under `netlify dev`) |
 | `npm run db:seed` | Create the demo account |
 
 ---

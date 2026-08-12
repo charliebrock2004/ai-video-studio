@@ -1,7 +1,13 @@
 import { json, route } from "@/lib/api/http";
+import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { generationJobs } from "@/db/schema";
 import { safeEquals } from "@/lib/auth/session";
-import { applyStatus, isTerminal, type GenerationWithJob } from "@/lib/generation/service";
+import {
+  applyStatus,
+  isTerminal,
+  loadGeneration,
+} from "@/lib/generation/service";
 import { getProvider } from "@/lib/providers/registry";
 
 export const runtime = "nodejs";
@@ -37,8 +43,11 @@ export const POST = route(
       return json({ ignored: true, reason: "Unrecognised payload." });
     }
 
-    const job = await db.generationJob.findFirst({
-      where: { providerJobId: parsed.providerJobId, provider: providerId },
+    const job = await db.query.generationJobs.findFirst({
+      where: and(
+        eq(generationJobs.providerJobId, parsed.providerJobId),
+        eq(generationJobs.provider, providerId),
+      ),
     });
     if (!job) {
       return json({ ignored: true, reason: "Unknown job." });
@@ -64,18 +73,15 @@ export const POST = route(
       }
     }
 
-    const generation = (await db.videoGeneration.findUnique({
-      where: { id: job.generationId },
-      include: { job: true, favorite: { select: { id: true } } },
-    })) as GenerationWithJob | null;
+    const generation = await loadGeneration(job.generationId);
 
     if (!generation) return json({ ignored: true, reason: "Unknown generation." });
     if (isTerminal(generation.status)) return json({ ok: true, alreadyFinal: true });
 
-    await db.generationJob.update({
-      where: { id: job.id },
-      data: { webhookReceived: true },
-    });
+    await db
+      .update(generationJobs)
+      .set({ webhookReceived: true })
+      .where(eq(generationJobs.id, job.id));
 
     await applyStatus(generation, parsed);
 

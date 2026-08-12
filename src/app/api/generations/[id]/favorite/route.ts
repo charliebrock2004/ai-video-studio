@@ -1,6 +1,8 @@
 import { forbidden, json, notFound, requireUser, route } from "@/lib/api/http";
 import { enforceRateLimit, RATE_LIMITS } from "@/lib/api/rateLimit";
+import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { favorites, videoGenerations } from "@/db/schema";
 
 type Context = { params: Promise<{ id: string }> };
 
@@ -10,22 +12,22 @@ export const POST = route(async (_request: Request, context: Context) => {
   await enforceRateLimit(RATE_LIMITS.mutate, user.id);
   const { id } = await context.params;
 
-  const generation = await db.videoGeneration.findUnique({
-    where: { id },
-    select: { userId: true },
+  const generation = await db.query.videoGenerations.findFirst({
+    where: eq(videoGenerations.id, id),
+    columns: { userId: true },
   });
   if (!generation) throw notFound("That generation no longer exists.");
   if (generation.userId !== user.id) throw forbidden();
 
-  const existing = await db.favorite.findUnique({
-    where: { generationId: id },
+  const existing = await db.query.favorites.findFirst({
+    where: eq(favorites.generationId, id),
   });
 
   if (existing) {
-    await db.favorite.delete({ where: { id: existing.id } });
+    await db.delete(favorites).where(eq(favorites.id, existing.id));
     return json({ favorite: false });
   }
 
-  await db.favorite.create({ data: { userId: user.id, generationId: id } });
+  await db.insert(favorites).values({ userId: user.id, generationId: id });
   return json({ favorite: true });
 });

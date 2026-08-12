@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { storedAssets } from "@/db/schema";
 import { badRequest } from "@/lib/api/http";
 import { storageDriverId } from "@/lib/config";
 import { LocalStorageDriver } from "@/lib/storage/local";
@@ -103,15 +105,13 @@ export async function storeAsset(input: {
   const driver = storage();
   const key = buildKey(input.userId, input.kind, input.contentType);
   await driver.put({ key, body: input.body, contentType: input.contentType });
-  await db.storedAsset.create({
-    data: {
-      userId: input.userId,
-      key,
-      driver: driver.id,
-      contentType: input.contentType,
-      byteSize: input.body.byteLength,
-      kind: input.kind,
-    },
+  await db.insert(storedAssets).values({
+    userId: input.userId,
+    key,
+    driver: driver.id,
+    contentType: input.contentType,
+    byteSize: input.body.byteLength,
+    kind: input.kind,
   });
   return key;
 }
@@ -162,7 +162,7 @@ export async function ingestRemoteVideo(input: {
 export async function deleteAsset(key: string | null | undefined): Promise<void> {
   if (!key) return;
   await storage().delete(key).catch(() => {});
-  await db.storedAsset.deleteMany({ where: { key } }).catch(() => {});
+  await db.delete(storedAssets).where(eq(storedAssets.key, key)).catch(() => {});
 }
 
 /** Public URL for a stored key, used by the client to play or download. */

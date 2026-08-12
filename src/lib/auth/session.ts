@@ -1,6 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
+import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { sessions } from "@/db/schema";
 
 export const SESSION_COOKIE = "lumen_session";
 const SESSION_TTL_DAYS = 30;
@@ -38,14 +40,12 @@ export async function createSession(
   const token = randomBytes(32).toString("base64url");
   const expiresAt = new Date(Date.now() + SESSION_TTL_DAYS * 86_400_000);
 
-  await db.session.create({
-    data: {
-      userId,
-      tokenHash: sha256(token),
-      userAgent: meta.userAgent?.slice(0, 255) ?? null,
-      ipHash: hashIp(meta.ip ?? null),
-      expiresAt,
-    },
+  await db.insert(sessions).values({
+    userId,
+    tokenHash: sha256(token),
+    userAgent: meta.userAgent?.slice(0, 255) ?? null,
+    ipHash: hashIp(meta.ip ?? null),
+    expiresAt,
   });
 
   const store = await cookies();
@@ -63,20 +63,27 @@ export async function getSessionUser(): Promise<SessionUser | null> {
   const token = store.get(SESSION_COOKIE)?.value;
   if (!token) return null;
 
-  const session = await db.session.findUnique({
-    where: { tokenHash: sha256(token) },
-    include: { user: { select: { id: true, email: true, name: true } } },
+  const session = await db.query.sessions.findFirst({
+    where: eq(sessions.tokenHash, sha256(token)),
+    with: {
+      user: { columns: { id: true, email: true, name: true } },
+    },
   });
 
   if (!session) return null;
   if (session.expiresAt.getTime() < Date.now()) {
-    await db.session.delete({ where: { id: session.id } }).catch(() => {});
+    await db
+      .delete(sessions)
+      .where(eq(sessions.id, session.id))
+      .catch(() => {});
     return null;
   }
 
   if (Date.now() - session.lastSeenAt.getTime() > TOUCH_INTERVAL_MS) {
-    await db.session
-      .update({ where: { id: session.id }, data: { lastSeenAt: new Date() } })
+    await db
+      .update(sessions)
+      .set({ lastSeenAt: new Date() })
+      .where(eq(sessions.id, session.id))
       .catch(() => {});
   }
 
@@ -87,8 +94,9 @@ export async function destroySession(): Promise<void> {
   const store = await cookies();
   const token = store.get(SESSION_COOKIE)?.value;
   if (token) {
-    await db.session
-      .deleteMany({ where: { tokenHash: sha256(token) } })
+    await db
+      .delete(sessions)
+      .where(eq(sessions.tokenHash, sha256(token)))
       .catch(() => {});
   }
   store.delete(SESSION_COOKIE);
@@ -96,7 +104,7 @@ export async function destroySession(): Promise<void> {
 
 /** Invalidate every session for a user (used after a password reset). */
 export async function destroyAllSessions(userId: string): Promise<void> {
-  await db.session.deleteMany({ where: { userId } });
+  await db.delete(sessions).where(eq(sessions.userId, userId));
 }
 
 export function createResetToken(): { token: string; tokenHash: string } {

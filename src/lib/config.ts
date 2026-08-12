@@ -28,42 +28,14 @@ const trimmed = (value: string | undefined): string | undefined => {
 };
 
 /**
- * Database connection string.
+ * The database is managed by Netlify Database.
  *
- * Netlify's Neon database extension injects NETLIFY_DATABASE_URL rather than
- * DATABASE_URL, so both are accepted and DATABASE_URL wins when set.
+ * There is deliberately no DATABASE_URL setting to validate: `@netlify/database`
+ * resolves the connection for the current environment on its own — the main
+ * database on production, and an isolated branch for each deploy preview. The
+ * only meaningful check is whether a query actually succeeds, which
+ * `inspectSetup()` performs at runtime.
  */
-export function databaseUrl(): string {
-  const url =
-    trimmed(process.env.DATABASE_URL) ??
-    trimmed(process.env.NETLIFY_DATABASE_URL) ??
-    trimmed(process.env.NETLIFY_DATABASE_URL_UNPOOLED);
-
-  if (!url) {
-    throw new ConfigurationError(
-      "No database is configured. Add a PostgreSQL connection string before the app can store accounts or generations.",
-      ["DATABASE_URL"],
-    );
-  }
-
-  if (url.startsWith("file:")) {
-    throw new ConfigurationError(
-      "DATABASE_URL points at a SQLite file. SQLite cannot be used on a serverless host: the deployed filesystem is read-only and every instance is discarded. Use a hosted PostgreSQL database (Neon, Supabase, or any Postgres provider).",
-      ["DATABASE_URL"],
-    );
-  }
-
-  return url;
-}
-
-export function hasDatabaseUrl(): boolean {
-  try {
-    databaseUrl();
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /**
  * Public origin of this deployment.

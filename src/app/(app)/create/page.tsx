@@ -1,6 +1,8 @@
 import { CreateWorkspace } from "@/components/workspace/CreateWorkspace";
 import { getSessionUser } from "@/lib/auth/session";
+import { and, desc, eq, inArray, notInArray } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { videoGenerations } from "@/db/schema";
 import { toGenerationDto } from "@/lib/generation/serialize";
 import type { WorkspaceSeed } from "@/hooks/useWorkspaceState";
 import type {
@@ -35,21 +37,30 @@ export default async function CreatePage({
 
   const [source, recent, running] = await Promise.all([
     sourceId
-      ? db.videoGeneration.findFirst({
-          where: { id: sourceId, userId: user.id },
+      ? db.query.videoGenerations.findFirst({
+          where: and(
+            eq(videoGenerations.id, sourceId),
+            eq(videoGenerations.userId, user.id),
+          ),
         })
       : null,
-    db.videoGeneration.findMany({
-      where: { userId: user.id, status: { notIn: ["QUEUED", "PROCESSING"] } },
-      orderBy: { createdAt: "desc" },
-      take: 6,
-      include: { favorite: { select: { id: true } } },
+    db.query.videoGenerations.findMany({
+      where: and(
+        eq(videoGenerations.userId, user.id),
+        notInArray(videoGenerations.status, ["QUEUED", "PROCESSING"]),
+      ),
+      orderBy: [desc(videoGenerations.createdAt)],
+      limit: 6,
+      with: { favorite: { columns: { id: true } } },
     }),
-    db.videoGeneration.findMany({
-      where: { userId: user.id, status: { in: ["QUEUED", "PROCESSING"] } },
-      orderBy: { createdAt: "desc" },
-      take: 6,
-      include: { favorite: { select: { id: true } } },
+    db.query.videoGenerations.findMany({
+      where: and(
+        eq(videoGenerations.userId, user.id),
+        inArray(videoGenerations.status, ["QUEUED", "PROCESSING"]),
+      ),
+      orderBy: [desc(videoGenerations.createdAt)],
+      limit: 6,
+      with: { favorite: { columns: { id: true } } },
     }),
   ]);
 
@@ -82,8 +93,8 @@ export default async function CreatePage({
   return (
     <CreateWorkspace
       seed={seed}
-      recent={recent.map(toGenerationDto)}
-      running={running.map(toGenerationDto)}
+      recent={recent.map((row) => toGenerationDto({ ...row, favorite: row.favorite ?? null }))}
+      running={running.map((row) => toGenerationDto({ ...row, favorite: row.favorite ?? null }))}
     />
   );
 }

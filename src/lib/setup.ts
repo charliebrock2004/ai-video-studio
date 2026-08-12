@@ -1,7 +1,7 @@
+import { sql } from "drizzle-orm";
 import {
   appUrl,
   hasAuthSecret,
-  hasDatabaseUrl,
   hasS3Config,
   isPublicOrigin,
   isServerless,
@@ -37,30 +37,28 @@ export async function inspectSetup(): Promise<SetupReport> {
   const checks: SetupCheck[] = [];
 
   // --- Database -----------------------------------------------------------
-  const dbConfigured = hasDatabaseUrl();
+  // Netlify provisions and connects this automatically, so the only useful
+  // signal is whether a query succeeds. There is no variable to set.
   let dbReachable = false;
-  let dbDetail = "No PostgreSQL connection string is set.";
+  let dbDetail = "Connected (Netlify Database).";
 
-  if (dbConfigured) {
-    try {
-      await db.$queryRaw`SELECT 1`;
-      dbReachable = true;
-      dbDetail = "Connected.";
-    } catch (error) {
-      dbDetail =
-        error instanceof Error
-          ? `Configured, but the connection failed: ${error.message.split("\n")[0]}`
-          : "Configured, but the connection failed.";
-    }
+  try {
+    await db.execute(sql`SELECT 1`);
+    dbReachable = true;
+  } catch (error) {
+    dbDetail =
+      error instanceof Error
+        ? `Netlify Database is not reachable: ${error.message.split("\n")[0]}`
+        : "Netlify Database is not reachable.";
   }
 
   checks.push({
     id: "database",
-    label: "PostgreSQL database",
+    label: "Netlify Database",
     ok: dbReachable,
     blocking: true,
     detail: dbDetail,
-    requiredEnv: ["DATABASE_URL"],
+    requiredEnv: [],
   });
 
   // --- Session secret -----------------------------------------------------

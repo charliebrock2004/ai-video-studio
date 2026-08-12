@@ -1,44 +1,32 @@
 ###############################################################################
 # Netlify deployment configuration
 #
-# The Next.js runtime plugin is what turns this app's server components, API
-# routes and webhooks into Netlify Functions. Without it Netlify would try to
-# publish a static directory and every dynamic route would 404.
+# The Next.js runtime plugin turns this app's server components, API routes and
+# webhooks into Netlify Functions. Without it Netlify would publish a static
+# directory and every dynamic route would 404.
 #
 # No redirect rules are declared here on purpose: the plugin generates the
 # routing table from the Next.js app itself. A hand-written catch-all
 # (/* -> /index.html) would shadow it and break every API route.
+#
+# There is no database step in the build command. Netlify Database provisions
+# the Postgres instance automatically and applies the SQL in
+# netlify/database/migrations/ during the deploy — on production immediately
+# before publishing, and on each deploy preview against that branch's isolated
+# copy. There is no connection string to supply.
 ###############################################################################
 
 [build]
-  # `prisma migrate deploy` applies pending migrations to the production
-  # database at build time, and `prisma generate` produces the client with the
-  # AWS Lambda binary target used by Netlify Functions.
-  command = "prisma generate && prisma migrate deploy && next build"
+  command = "next build"
   publish = ".next"
 
 [build.environment]
-  # Prisma's engine download and Next's build both expect a modern runtime.
   NODE_VERSION = "20"
   # Keep the build from failing on peer-dependency noise in CI.
   NPM_FLAGS = "--no-audit --no-fund"
 
 [[plugins]]
   package = "@netlify/plugin-nextjs"
-
-# Video and image responses are served by redirecting to a signed object-store
-# URL, so functions stay well inside the response size limit. This only raises
-# the time budget for provider calls made during a generation request.
-[functions]
-  node_bundler = "esbuild"
-  # Prisma's query engine is a native binary that must be traced into the
-  # function bundle; without this the deployed site fails with
-  # "Query engine library for current platform could not be found".
-  included_files = [
-    "node_modules/.prisma/client/**",
-    "node_modules/@prisma/client/**",
-    "prisma/schema.prisma"
-  ]
 
 [dev]
   command = "npm run dev"

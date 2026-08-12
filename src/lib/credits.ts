@@ -1,9 +1,8 @@
-import type { Prisma, PrismaClient } from "@prisma/client";
-import { db } from "@/lib/db";
+import { eq, sql } from "drizzle-orm";
+import { db, type Tx } from "@/lib/db";
+import { creditBalances, creditLedgerEntries } from "@/db/schema";
 import { paymentRequired } from "@/lib/api/http";
 import { PRICING } from "@/lib/domain/pricing";
-
-type Tx = Prisma.TransactionClient | PrismaClient;
 
 export interface Balance {
   available: number;
@@ -16,9 +15,29 @@ export async function ensureBalance(
   userId: string,
   client: Tx = db,
 ): Promise<Balance> {
-  const existing = await client.creditBalance.findUnique({ where: { userId } });
+  const [existing] = await client
+    .select()
+    .from(creditBalances)
+    .where(eq(creditBalances.userId, userId))
+    .limit(1);
   if (existing) return existing;
-  return client.creditBalance.create({ data: { userId } });
+
+  // Concurrent first-touch is possible (two requests for a new account), so the
+  // insert ignores a duplicate and re-reads rather than failing.
+  const [created] = await client
+    .insert(creditBalances)
+    .values({ userId })
+    .onConflictDoNothing({ target: creditBalances.userId })
+    .returning();
+  if (created) return created;
+
+  const [row] = await client
+    .select()
+    .from(creditBalances)
+    .where(eq(creditBalances.userId, userId))
+    .limit(1);
+  if (!row) throw new Error("Could not create a credit balance for this user.");
+  return row;
 }
 
 export async function getBalance(userId: string): Promise<Balance> {
@@ -36,7 +55,7 @@ async function record(
     reason?: string;
   },
 ): Promise<void> {
-  await client.creditLedgerEntry.create({ data: entry });
+  await client.insert(creditLedgerEntries).values(entry);
 }
 
 export async function grantCredits(
@@ -45,19 +64,22 @@ export async function grantCredits(
   reason: string,
   client: Tx = db,
 ): Promise<void> {
-  const balance = await client.creditBalance.upsert({
-    where: { userId },
-    create: { userId, available: amount, lifetimeIn: amount },
-    update: {
-      available: { increment: amount },
-      lifetimeIn: { increment: amount },
-    },
-  });
+  await ensureBalance(userId, client);
+
+  const [balance] = await client
+    .update(creditBalances)
+    .set({
+      available: sql`${creditBalances.available} + ${amount}`,
+      lifetimeIn: sql`${creditBalances.lifetimeIn} + ${amount}`,
+    })
+    .where(eq(creditBalances.userId, userId))
+    .returning();
+
   await record(client, {
     userId,
     kind: "GRANT",
     amount,
-    balanceAfter: balance.available,
+    balanceAfter: balance?.available ?? 0,
     reason,
   });
 }
@@ -66,33 +88,44 @@ export const signupGrant = (userId: string, client: Tx = db) =>
   grantCredits(userId, PRICING.signupGrant, "Welcome credits", client);
 
 /**
- * Move credits from `available` to `reserved`. Runs inside the caller's
- * transaction and re-reads the balance from the database, so a client that lies
- * about its credit total changes nothing.
+ * Move credits from `available` to `reserved`.
+ *
+ * Runs inside the caller's transaction and re-reads the balance from the
+ * database, so a client that lies about its credit total changes nothing. The
+ * conditional WHERE means two concurrent reservations cannot both succeed on
+ * the same credits — the second updates zero rows and is rejected.
  */
 export async function reserveCredits(
   client: Tx,
   userId: string,
   amount: number,
 ): Promise<void> {
-  const balance = await ensureBalance(userId, client);
-  if (balance.available < amount) {
+  await ensureBalance(userId, client);
+
+  const updated = await client
+    .update(creditBalances)
+    .set({
+      available: sql`${creditBalances.available} - ${amount}`,
+      reserved: sql`${creditBalances.reserved} + ${amount}`,
+    })
+    .where(
+      sql`${creditBalances.userId} = ${userId} AND ${creditBalances.available} >= ${amount}`,
+    )
+    .returning();
+
+  const balance = updated[0];
+  if (!balance) {
+    const current = await ensureBalance(userId, client);
     throw paymentRequired(
-      `This generation costs ${amount} credits and you have ${balance.available}.`,
+      `This generation costs ${amount} credits and you have ${current.available}.`,
     );
   }
-  const updated = await client.creditBalance.update({
-    where: { userId },
-    data: {
-      available: { decrement: amount },
-      reserved: { increment: amount },
-    },
-  });
+
   await record(client, {
     userId,
     kind: "RESERVE",
     amount: -amount,
-    balanceAfter: updated.available,
+    balanceAfter: balance.available,
   });
 }
 
@@ -103,18 +136,20 @@ export async function captureCredits(
   amount: number,
   generationId: string,
 ): Promise<void> {
-  const updated = await client.creditBalance.update({
-    where: { userId },
-    data: {
-      reserved: { decrement: amount },
-      lifetimeOut: { increment: amount },
-    },
-  });
+  const [updated] = await client
+    .update(creditBalances)
+    .set({
+      reserved: sql`${creditBalances.reserved} - ${amount}`,
+      lifetimeOut: sql`${creditBalances.lifetimeOut} + ${amount}`,
+    })
+    .where(eq(creditBalances.userId, userId))
+    .returning();
+
   await record(client, {
     userId,
     kind: "CAPTURE",
     amount: -amount,
-    balanceAfter: updated.available,
+    balanceAfter: updated?.available ?? 0,
     generationId,
     reason: "Generation completed",
   });
@@ -128,18 +163,20 @@ export async function refundCredits(
   generationId: string,
   reason: string,
 ): Promise<void> {
-  const updated = await client.creditBalance.update({
-    where: { userId },
-    data: {
-      reserved: { decrement: amount },
-      available: { increment: amount },
-    },
-  });
+  const [updated] = await client
+    .update(creditBalances)
+    .set({
+      reserved: sql`${creditBalances.reserved} - ${amount}`,
+      available: sql`${creditBalances.available} + ${amount}`,
+    })
+    .where(eq(creditBalances.userId, userId))
+    .returning();
+
   await record(client, {
     userId,
     kind: "REFUND",
     amount,
-    balanceAfter: updated.available,
+    balanceAfter: updated?.available ?? 0,
     generationId,
     reason,
   });

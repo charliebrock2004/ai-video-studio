@@ -1,45 +1,58 @@
-import { PrismaClient } from "@prisma/client";
-import { databaseUrl } from "@/lib/config";
-
-// Next.js dev-mode hot reload re-evaluates modules; without this cache we would
-// leak a new pool on every reload.
-const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
+import { getDatabase } from "@netlify/database";
+import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { Pool } from "pg";
+import * as schema from "@/db/schema";
 
 /**
- * The connection string is resolved through `config.databaseUrl()` rather than
- * being read straight from the datasource block, so that Netlify's Neon
- * extension variable (NETLIFY_DATABASE_URL) works, and so a missing value
- * raises a ConfigurationError naming the variable instead of a raw Prisma
- * validation error.
+ * `@netlify/database` bundles its own copy of the `pg` types. They are
+ * structurally the same driver, but TypeScript treats the two declarations as
+ * distinct, so the handles are re-typed against the project's `pg` types at
+ * this single boundary rather than at every call site.
+ */
+
+export { schema };
+
+/**
+ * Database access via Netlify Database + Drizzle.
  *
- * Resolution is lazy: importing this module during `next build` must not throw
- * when no database is configured yet.
+ * `getDatabase()` resolves the connection for the current environment on its
+ * own — production uses the main database, and every deploy preview gets an
+ * isolated branch. There is no DATABASE_URL to supply or manage.
+ *
+ * Resolution is lazy so that importing this module during `next build` never
+ * requires a live database: the connection is only opened on first query.
  */
-function createClient(): PrismaClient {
-  return new PrismaClient({
-    datasources: { db: { url: databaseUrl() } },
-    log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
-  });
+export type Database = NodePgDatabase<typeof schema>;
+
+/** A transaction handle, or the root database when not inside one. */
+export type Tx = Database | Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+const globalForDb = globalThis as unknown as {
+  lumenDb?: Database;
+};
+
+function createClient(): Database {
+  // The Netlify driver exposes a pg.Pool, which is exactly what Drizzle's
+  // node-postgres adapter expects — so pooling, branch selection and
+  // credentials all stay the platform's responsibility.
+  const { pool } = getDatabase();
+  return drizzle(pool as unknown as Pool, { schema });
 }
 
-let client: PrismaClient | null = null;
-
-function getClient(): PrismaClient {
-  if (globalForPrisma.prisma) return globalForPrisma.prisma;
-  if (!client) {
-    client = createClient();
-    if (process.env.NODE_ENV !== "production") globalForPrisma.prisma = client;
-  }
-  return client;
+function getClient(): Database {
+  if (!globalForDb.lumenDb) globalForDb.lumenDb = createClient();
+  return globalForDb.lumenDb;
 }
 
 /**
- * Proxy so that `db.user.findMany()` resolves the client on first property
- * access. Callers keep the original `db.*` API; nothing else changed.
+ * Proxy so the client is constructed on first property access rather than at
+ * import time. Call sites use `db.query.*`, `db.select()`, `db.transaction()`
+ * exactly as with a normal Drizzle instance.
  */
-export const db = new Proxy({} as PrismaClient, {
+export const db = new Proxy({} as Database, {
   get(_target, property, receiver) {
-    const value = Reflect.get(getClient(), property, receiver);
-    return typeof value === "function" ? value.bind(getClient()) : value;
+    const client = getClient();
+    const value = Reflect.get(client, property, receiver);
+    return typeof value === "function" ? value.bind(client) : value;
   },
 });

@@ -1,4 +1,6 @@
+import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { users } from "@/db/schema";
 import { ApiError, clientIp, json, route } from "@/lib/api/http";
 import { enforceRateLimit, RATE_LIMITS } from "@/lib/api/rateLimit";
 import { burnPasswordTime, verifyPassword } from "@/lib/auth/password";
@@ -21,7 +23,7 @@ export const POST = route(async (request: Request) => {
   await enforceRateLimit(RATE_LIMITS.signin, ip);
   await enforceRateLimit(RATE_LIMITS.signin, `email:${email}`);
 
-  const user = await db.user.findUnique({ where: { email } });
+  const user = await db.query.users.findFirst({ where: eq(users.email, email) });
   if (!user) {
     await burnPasswordTime();
     throw INVALID;
