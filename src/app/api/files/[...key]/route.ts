@@ -1,8 +1,17 @@
+import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { forbidden, notFound, requireUser, route } from "@/lib/api/http";
 import { storage } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
+
+/** Long enough to watch a clip through, short enough that a leaked URL rots. */
+const SIGNED_URL_TTL_SECONDS = 3600;
+
+function downloadName(key: string): string {
+  const filename = key.split("/").pop() ?? "lumen-video";
+  return filename.replace(/[^\w.-]/g, "_");
+}
 
 /**
  * Serves stored objects.
@@ -27,6 +36,25 @@ export const GET = route(
     if (!asset) throw notFound("That file no longer exists.");
     if (asset.userId !== user.id) throw forbidden();
 
+    const wantsDownload =
+      new URL(request.url).searchParams.get("download") === "1";
+
+    // Ownership has now been checked, so it is safe to hand out a short-lived
+    // direct URL. This is required on serverless hosts, where a function
+    // response is capped at a few megabytes — a video proxied through here
+    // would fail outright. Drivers without signed URLs (local disk) fall
+    // through to streaming below.
+    const direct = await storage().signedUrl(key, SIGNED_URL_TTL_SECONDS, {
+      downloadFilename: wantsDownload ? downloadName(key) : undefined,
+    });
+
+    if (direct) {
+      return NextResponse.redirect(direct, {
+        status: 302,
+        headers: { "Cache-Control": "private, no-store" },
+      });
+    }
+
     const range = parseRange(request.headers.get("range"), asset.byteSize);
     const object = await storage().get(key, range ?? undefined);
     if (!object) throw notFound("That file no longer exists.");
@@ -42,11 +70,10 @@ export const GET = route(
 
     // `?download=1` forces a save dialog. It is a query param rather than a
     // header so a plain anchor can trigger it.
-    if (new URL(request.url).searchParams.get("download") === "1") {
-      const filename = key.split("/").pop() ?? "lumen-video";
+    if (wantsDownload) {
       headers.set(
         "Content-Disposition",
-        `attachment; filename="${filename.replace(/[^\w.-]/g, "_")}"`,
+        `attachment; filename="${downloadName(key)}"`,
       );
     }
 

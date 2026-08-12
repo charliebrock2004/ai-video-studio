@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { appUrl } from "@/lib/config";
 import type {
   GenerationRequest,
   ProviderCapabilities,
@@ -161,7 +162,7 @@ export class MockVideoProvider implements VideoProvider {
   }
 
   private sampleUrl(index: number): string {
-    const base = process.env.APP_URL ?? "http://localhost:3000";
+    const base = appUrl();
     return `${base}${SAMPLES[index] ?? SAMPLES[0]}`;
   }
 }

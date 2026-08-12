@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 
 import { useEffect, useMemo, useState } from "react";
 import { useSession } from "@/components/session/SessionProvider";
@@ -19,7 +20,7 @@ import {
   useWorkspaceState,
   type WorkspaceSeed,
 } from "@/hooks/useWorkspaceState";
-import { api, type GenerationDto } from "@/lib/client/api";
+import { ApiClientError, api, type GenerationDto } from "@/lib/client/api";
 import { computeCost } from "@/lib/domain/pricing";
 
 /**
@@ -45,6 +46,10 @@ export function CreateWorkspace({
   const [results, setResults] = useState<GenerationDto[]>(recent);
   const [viewing, setViewing] = useState<GenerationDto | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [failure, setFailure] = useState<{
+    message: string;
+    configuration: boolean;
+  } | null>(null);
 
   const queue = useActiveGenerations(running);
 
@@ -95,6 +100,10 @@ export function CreateWorkspace({
 
   const affordable = credits.available >= cost;
   const promptReady = state.prompt.trim().length >= 3;
+  // No configured backend means generation cannot run at all. Block submission
+  // up front and say why, rather than letting the click fail server-side.
+  const providerReady = Boolean(activeProvider?.configured);
+  const canGenerate = promptReady && affordable && providerReady;
 
   const submit = async () => {
     if (!promptReady) {
@@ -103,6 +112,7 @@ export function CreateWorkspace({
     }
     setSubmitting(true);
     try {
+      setFailure(null);
       const result = await api.createGeneration({
         prompt: state.prompt.trim(),
         negativePrompt: state.negativePrompt.trim() || null,
@@ -124,10 +134,15 @@ export function CreateWorkspace({
       await refresh();
       toast.push("Generation started.", "success");
     } catch (error) {
-      toast.push(
-        error instanceof Error ? error.message : "Could not start generation.",
-        "error",
-      );
+      const message =
+        error instanceof Error ? error.message : "Could not start generation.";
+      // Configuration problems persist until fixed, so they get a banner that
+      // stays on screen rather than a toast that disappears in four seconds.
+      const isConfig =
+        error instanceof ApiClientError &&
+        error.code === "configuration_required";
+      setFailure({ message, configuration: isConfig });
+      toast.push(message, "error");
     } finally {
       setSubmitting(false);
     }
@@ -210,12 +225,37 @@ export function CreateWorkspace({
             <p className="text-xs text-ink-faint">
               {activeProvider
                 ? `Runs on ${activeProvider.displayName}.`
-                : "No provider configured."}
-              {activeProvider?.id === "mock"
-                ? " Development provider — it replays a sample clip instead of generating with AI."
+                : "No AI video provider is configured on this deployment."}
+              {activeProvider?.simulated
+                ? " This is the development provider — it replays a bundled sample clip and does not generate video with AI."
                 : ""}
             </p>
-            {!affordable ? (
+
+            {!providerReady ? (
+              <div className="rounded-lg border border-danger/30 bg-danger/8 px-3 py-2.5 text-xs leading-relaxed text-danger">
+                <p className="font-medium">Generation is unavailable.</p>
+                <p className="mt-1">
+                  Set <code className="rounded bg-white/10 px-1">VIDEO_PROVIDER</code>{" "}
+                  and the matching API key in your hosting environment.
+                </p>
+                <Link href="/setup" className="mt-1.5 inline-block underline">
+                  Check deployment status
+                </Link>
+              </div>
+            ) : null}
+
+            {failure && providerReady ? (
+              <div className="rounded-lg border border-danger/30 bg-danger/8 px-3 py-2.5 text-xs leading-relaxed text-danger">
+                {failure.message}
+                {failure.configuration ? (
+                  <Link href="/setup" className="mt-1.5 block underline">
+                    Check deployment status
+                  </Link>
+                ) : null}
+              </div>
+            ) : null}
+
+            {!affordable && providerReady ? (
               <p className="rounded-lg border border-warn/30 bg-warn/8 px-3 py-2 text-xs text-warn">
                 You need {cost - credits.available} more credits for these
                 settings.
@@ -227,12 +267,12 @@ export function CreateWorkspace({
               size="lg"
               fullWidth
               loading={submitting}
-              disabled={!promptReady || !affordable}
+              disabled={!canGenerate}
               onClick={submit}
               icon={<IconSparkle className="size-4.5" />}
               className="hidden lg:inline-flex"
             >
-              Generate
+              {submitting ? "Starting…" : "Generate"}
             </Button>
           </div>
 
@@ -274,11 +314,15 @@ export function CreateWorkspace({
           size="lg"
           fullWidth
           loading={submitting}
-          disabled={!promptReady || !affordable}
+          disabled={!canGenerate}
           onClick={submit}
           icon={<IconSparkle className="size-4.5" />}
         >
-          Generate · {cost} credits
+          {providerReady
+            ? submitting
+              ? "Starting…"
+              : `Generate · ${cost} credits`
+            : "Generation unavailable"}
         </Button>
       </div>
       <div className="h-20 lg:hidden" />

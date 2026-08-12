@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import type { GenerationJob, VideoGeneration } from "@prisma/client";
 import { badRequest, forbidden, notFound } from "@/lib/api/http";
+import { appUrl, isPublicOrigin } from "@/lib/config";
 import { captureCredits, refundCredits, reserveCredits } from "@/lib/credits";
 import { db } from "@/lib/db";
 import { creditCost } from "@/lib/domain/pricing";
@@ -198,11 +199,11 @@ function webhookUrlFor(
   secret: string | null,
 ): string | null {
   if (!provider.capabilities.webhooks || !secret) return null;
-  const base = process.env.APP_URL;
   // A provider cannot call back into localhost, so we skip webhooks and rely on
-  // polling in local development.
-  if (!base || !base.startsWith("https://")) return null;
-  return `${base}/api/webhooks/${provider.id}?token=${secret}`;
+  // polling in local development. On Netlify the origin comes from the
+  // platform-provided URL even when APP_URL is not set explicitly.
+  if (!isPublicOrigin()) return null;
+  return `${appUrl()}/api/webhooks/${provider.id}?token=${secret}`;
 }
 
 function assertSupported(

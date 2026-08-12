@@ -1,16 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import { badRequest } from "@/lib/api/http";
+import { storageDriverId } from "@/lib/config";
 import { LocalStorageDriver } from "@/lib/storage/local";
 import { S3StorageDriver } from "@/lib/storage/s3";
 import type { StorageDriver } from "@/lib/storage/types";
 
 let cached: StorageDriver | null = null;
 
+/**
+ * Resolve the storage driver.
+ *
+ * `storageDriverId()` refuses the local-disk driver on a serverless host, where
+ * writes are discarded — so a misconfigured deploy fails loudly at the first
+ * upload with a message naming the variables to set, rather than accepting
+ * files that quietly vanish.
+ */
 export function storage(): StorageDriver {
   if (cached) return cached;
   cached =
-    process.env.STORAGE_DRIVER === "s3"
+    storageDriverId() === "s3"
       ? new S3StorageDriver()
       : new LocalStorageDriver();
   return cached;

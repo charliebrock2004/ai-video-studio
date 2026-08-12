@@ -1,17 +1,23 @@
 // Lumen Studio — data model.
 //
-// PORTABILITY NOTE: this schema deliberately avoids DB-specific features
-// (native enums, array columns, JSON columns). Enum-ish fields are plain
-// strings validated in `src/lib/domain/*`, and structured blobs are stored as
-// serialized JSON strings. That means switching from SQLite to PostgreSQL is a
-// two-line change (`provider` below + DATABASE_URL) with no schema rewrite.
+// PostgreSQL. SQLite is deliberately NOT supported: this app is deployed to a
+// serverless host where the filesystem is read-only and every instance is
+// discarded, so a file-backed database has nowhere to live.
+//
+// The schema avoids native enums and array columns; enum-ish fields are plain
+// strings validated in `src/lib/domain/*`, and structured blobs are serialized
+// JSON strings. That keeps it portable across Postgres providers.
 
 generator client {
   provider = "prisma-client-js"
+  // "native" builds for the local machine; the rhel target is the runtime used
+  // by Netlify Functions / AWS Lambda. Without it the query engine is missing
+  // at runtime and every database call fails on the deployed site.
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
 }
 
 datasource db {
-  provider = "sqlite" // change to "postgresql" for production; see README
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -198,6 +204,19 @@ model Favorite {
 
 /// Every blob we persist (reference images, videos, thumbnails). Ownership
 /// lives here so the file-serving route can authorize without guessing paths.
+/// Rate-limit hits.
+///
+/// Serverless instances do not share memory, so an in-process limiter gives
+/// each concurrent instance its own allowance — which is no protection at all
+/// against brute force. Persisting hits makes the limit apply across instances.
+model RateLimitHit {
+  id        String   @id @default(cuid())
+  bucket    String
+  createdAt DateTime @default(now())
+
+  @@index([bucket, createdAt])
+}
+
 model StoredAsset {
   id          String   @id @default(cuid())
   userId      String

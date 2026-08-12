@@ -2,6 +2,7 @@ import { db } from "@/lib/db";
 import { clientIp, json, route } from "@/lib/api/http";
 import { enforceRateLimit, RATE_LIMITS } from "@/lib/api/rateLimit";
 import { createResetToken } from "@/lib/auth/session";
+import { appUrl } from "@/lib/config";
 import { sendMail } from "@/lib/mailer";
 import { requestResetSchema } from "@/lib/validation/schemas";
 
@@ -24,7 +25,7 @@ export const POST = route(async (request: Request) => {
       },
     });
 
-    const base = process.env.APP_URL ?? "http://localhost:3000";
+    const base = appUrl();
     await sendMail({
       to: user.email,
       subject: "Reset your Lumen Studio password",

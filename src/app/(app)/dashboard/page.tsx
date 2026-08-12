@@ -39,7 +39,8 @@ export default async function DashboardPage() {
       }),
     ]);
 
-  const provider = getProvider(defaultProviderId());
+  const providerId = defaultProviderId();
+  const provider = providerId ? getProvider(providerId) : null;
 
   return (
     <div className="mx-auto w-full max-w-[1400px] px-4 py-5 sm:px-6 lg:px-8 lg:py-8">
@@ -79,19 +80,44 @@ export default async function DashboardPage() {
         <Stat label="Favourites" value={favorites} icon={<IconHeart />} />
       </div>
 
-      <div className="mb-8 rounded-xl border border-white/8 bg-surface/50 p-4 text-xs leading-relaxed text-ink-dim">
-        <span className="font-medium text-ink">Active provider:</span>{" "}
-        {provider.displayName}
-        {provider.id === "mock" ? (
+      <div
+        className={`mb-8 rounded-xl border p-4 text-xs leading-relaxed ${
+          provider
+            ? "border-white/8 bg-surface/50 text-ink-dim"
+            : "border-danger/30 bg-danger/8 text-danger"
+        }`}
+      >
+        {!provider ? (
           <>
-            {" — "}
-            this is the development provider. It simulates the full pipeline and
-            returns a bundled sample clip; no AI generation happens and nothing
-            is billed. Add a provider API key and set{" "}
-            <code className="rounded bg-white/6 px-1 py-0.5">VIDEO_PROVIDER</code>{" "}
-            to switch to a real model.
+            <span className="font-medium">
+              No AI video provider is configured.
+            </span>{" "}
+            Generation is unavailable until you set{" "}
+            <code className="rounded bg-white/10 px-1 py-0.5">VIDEO_PROVIDER</code>{" "}
+            and the matching API key.{" "}
+            <Link href="/setup" className="underline">
+              See deployment status
+            </Link>
+            .
           </>
-        ) : null}
+        ) : (
+          <>
+            <span className="font-medium text-ink">Active provider:</span>{" "}
+            {provider.displayName}
+            {provider.id === "mock" ? (
+              <>
+                {" — "}
+                this is the development provider. It simulates the full pipeline
+                and returns a bundled sample clip; no AI generation happens and
+                nothing is billed. Set{" "}
+                <code className="rounded bg-white/6 px-1 py-0.5">
+                  VIDEO_PROVIDER
+                </code>{" "}
+                to a real provider and add its API key to generate actual video.
+              </>
+            ) : null}
+          </>
+        )}
       </div>
 
       <DashboardRecent

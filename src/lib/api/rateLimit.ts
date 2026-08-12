@@ -1,28 +1,36 @@
 import { tooManyRequests } from "@/lib/api/http";
+import { isServerless } from "@/lib/config";
+import { db } from "@/lib/db";
 
 /**
  * Sliding-window rate limiter.
  *
- * The default store is in-process, which is correct for a single Node instance
- * and for local development. `RateLimitStore` is the seam to swap in Redis or
- * Upstash when the app is scaled horizontally — no call site changes.
+ * Two stores implement the same contract:
+ *
+ *  - MemoryStore is used for a single long-lived Node process (local `next
+ *    dev`/`next start`), where it is exact and free.
+ *  - DatabaseStore is used on serverless hosts. Each Netlify Function instance
+ *    has its own memory, so an in-process counter would give every concurrent
+ *    instance a fresh allowance — effectively no brute-force protection at all.
+ *    Persisting hits makes the window shared.
  */
 export interface RateLimitStore {
-  hit(key: string, windowMs: number): Promise<number[]>;
+  /** Records a hit and returns how many hits fall inside the window. */
+  hit(key: string, windowMs: number): Promise<number>;
 }
 
 class MemoryStore implements RateLimitStore {
   private readonly buckets = new Map<string, number[]>();
   private lastSweep = Date.now();
 
-  async hit(key: string, windowMs: number): Promise<number[]> {
+  async hit(key: string, windowMs: number): Promise<number> {
     const now = Date.now();
     this.sweep(now);
     const cutoff = now - windowMs;
     const hits = (this.buckets.get(key) ?? []).filter((t) => t > cutoff);
     hits.push(now);
     this.buckets.set(key, hits);
-    return hits;
+    return hits.length;
   }
 
   /** Drop cold buckets occasionally so memory does not grow unbounded. */
@@ -38,7 +46,33 @@ class MemoryStore implements RateLimitStore {
   }
 }
 
-const store: RateLimitStore = new MemoryStore();
+class DatabaseStore implements RateLimitStore {
+  async hit(key: string, windowMs: number): Promise<number> {
+    const cutoff = new Date(Date.now() - windowMs);
+
+    await db.rateLimitHit.create({ data: { bucket: key } });
+    const count = await db.rateLimitHit.count({
+      where: { bucket: key, createdAt: { gt: cutoff } },
+    });
+
+    // Opportunistic pruning keeps the table small without a scheduled job.
+    // Sampled so it is not run on every request.
+    if (Math.random() < 0.02) {
+      await db.rateLimitHit
+        .deleteMany({ where: { createdAt: { lt: cutoff } } })
+        .catch(() => {});
+    }
+
+    return count;
+  }
+}
+
+let store: RateLimitStore | null = null;
+
+function getStore(): RateLimitStore {
+  if (!store) store = isServerless() ? new DatabaseStore() : new MemoryStore();
+  return store;
+}
 
 export interface RateLimitRule {
   /** Stable identifier so different endpoints do not share a bucket. */
@@ -60,15 +94,19 @@ export async function enforceRateLimit(
   rule: RateLimitRule,
   identifier: string,
 ): Promise<void> {
-  const hits = await store.hit(`${rule.name}:${identifier}`, rule.windowMs);
-  if (hits.length > rule.limit) {
-    const oldest = hits[0] ?? Date.now();
-    const retryAfter = Math.max(
-      1,
-      Math.ceil((oldest + rule.windowMs - Date.now()) / 1000),
-    );
+  let count: number;
+  try {
+    count = await getStore().hit(`${rule.name}:${identifier}`, rule.windowMs);
+  } catch (error) {
+    // A limiter outage must not take the whole endpoint down; log and allow.
+    console.error("[rate-limit] store unavailable", error);
+    return;
+  }
+
+  if (count > rule.limit) {
+    const retryAfter = Math.ceil(rule.windowMs / 1000);
     throw tooManyRequests(
-      `Too many requests. Try again in ${retryAfter}s.`,
+      `Too many requests. Try again in ${Math.ceil(retryAfter / 60)} minutes.`,
       retryAfter,
     );
   }

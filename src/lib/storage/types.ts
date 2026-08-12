@@ -41,8 +41,16 @@ export interface StorageDriver {
   get(key: string, range?: ByteRange): Promise<ObjectStream | null>;
   delete(key: string): Promise<void>;
   /**
-   * A URL the client can use directly, when the driver supports one.
-   * Returning null means "stream it through the app's authorized route".
+   * A time-limited URL the client can fetch directly, when the driver supports
+   * one. Returning null means "stream it through the app's authorized route".
+   *
+   * On serverless hosts this is what keeps video delivery working at all: a
+   * function response is capped at a few megabytes, so large files must be
+   * served by the object store rather than proxied.
    */
-  signedUrl(key: string, expiresInSeconds: number): Promise<string | null>;
+  signedUrl(
+    key: string,
+    expiresInSeconds: number,
+    options?: { downloadFilename?: string },
+  ): Promise<string | null>;
 }

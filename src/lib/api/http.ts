@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { getSessionUser, type SessionUser } from "@/lib/auth/session";
+import { ConfigurationError } from "@/lib/config";
 
 /** Errors thrown anywhere in a route handler are converted to a JSON body. */
 export class ApiError extends Error {
@@ -33,6 +34,21 @@ export function json<T>(data: T, init?: ResponseInit): NextResponse {
 }
 
 export function errorResponse(error: unknown): NextResponse {
+  // A deployment/setup problem is not the user's fault and not a generic 500.
+  // Return the specific variables the operator must set, so the cause is
+  // visible in the UI instead of hidden in a function log.
+  if (error instanceof ConfigurationError) {
+    console.error("[config]", error.message);
+    return NextResponse.json(
+      {
+        error: error.message,
+        code: "configuration_required",
+        requiredEnv: error.requiredEnv,
+      },
+      { status: 503 },
+    );
+  }
+
   if (error instanceof ApiError) {
     return NextResponse.json(
       { error: error.message, code: error.code, details: error.details },

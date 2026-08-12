@@ -5,6 +5,7 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { s3Config } from "@/lib/config";
 import type {
   ByteRange,
   ObjectStream,
@@ -22,21 +23,25 @@ export class S3StorageDriver implements StorageDriver {
   private client: S3Client | null = null;
 
   private bucket(): string {
-    const bucket = process.env.S3_BUCKET;
-    if (!bucket) throw new Error("S3_BUCKET is not configured.");
-    return bucket;
+    return s3Config().bucket;
   }
 
+  /**
+   * Credentials are validated through `s3Config()`, so an incomplete setup
+   * raises a ConfigurationError listing the missing variables instead of
+   * failing later as an opaque SDK signature error.
+   */
   private s3(): S3Client {
     if (this.client) return this.client;
+    const config = s3Config();
     this.client = new S3Client({
-      region: process.env.S3_REGION ?? "auto",
-      endpoint: process.env.S3_ENDPOINT,
+      region: config.region,
+      endpoint: config.endpoint,
       // R2 and most S3-compatibles require path-style addressing.
-      forcePathStyle: process.env.S3_FORCE_PATH_STYLE !== "false",
+      forcePathStyle: config.forcePathStyle,
       credentials: {
-        accessKeyId: process.env.S3_ACCESS_KEY_ID ?? "",
-        secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? "",
+        accessKeyId: config.accessKeyId,
+        secretAccessKey: config.secretAccessKey,
       },
     });
     return this.client;
@@ -96,10 +101,22 @@ export class S3StorageDriver implements StorageDriver {
       .catch(() => {});
   }
 
-  async signedUrl(key: string, expiresInSeconds: number): Promise<string | null> {
+  async signedUrl(
+    key: string,
+    expiresInSeconds: number,
+    options?: { downloadFilename?: string },
+  ): Promise<string | null> {
     return getSignedUrl(
       this.s3(),
-      new GetObjectCommand({ Bucket: this.bucket(), Key: key }),
+      new GetObjectCommand({
+        Bucket: this.bucket(),
+        Key: key,
+        // Ask the object store to send the attachment header, so downloads
+        // still save with a filename even though we redirect away from here.
+        ResponseContentDisposition: options?.downloadFilename
+          ? `attachment; filename="${options.downloadFilename}"`
+          : undefined,
+      }),
       { expiresIn: expiresInSeconds },
     );
   }

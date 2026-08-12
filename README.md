@@ -12,12 +12,18 @@ variables, not a rewrite.
 
 ## Quick start
 
+Requires Node 20+ and a PostgreSQL database (local, or a free Neon/Supabase
+instance).
+
 ```bash
 npm install
-cp .env.example .env      # defaults work as-is for local development
-npm run db:push           # create the SQLite database
+cp .env.example .env      # then set DATABASE_URL and AUTH_SECRET
+npm run db:migrate        # create the schema
 npm run dev               # http://localhost:3000
 ```
+
+Visit **`/setup`** at any time — it reports exactly which services are
+connected and which environment variables are still missing.
 
 Create an account at `/signup` — new accounts receive 120 credits. Or seed a
 demo login:
@@ -26,11 +32,17 @@ demo login:
 npm run db:seed           # demo@lumen.studio / demo-password-123
 ```
 
-Out of the box the app runs on the **development provider**, which simulates the
-full pipeline (queue → progress → completion → storage) and returns a bundled
-CC0 sample clip. It does not call any AI model and costs nothing. The UI says so
-explicitly wherever it is active — the app never presents a simulated result as
-a real generation.
+### Choosing a video provider
+
+`VIDEO_PROVIDER` is **required** and has no default. If it is unset, generation
+is refused with a message naming the variables to set — the app will not quietly
+fall back to the simulator and present sample footage as your generated video.
+
+Setting `VIDEO_PROVIDER=mock` selects the **development provider**, which
+simulates the full pipeline (queue → progress → completion → storage) and
+returns a bundled CC0 sample clip. It calls no AI model and costs nothing. It is
+labelled as simulated everywhere it appears, and is the recommended way to
+verify a deployment before paying for an API.
 
 To exercise the failure path, include `trigger-failure` anywhere in a prompt.
 
@@ -42,18 +54,78 @@ To exercise the failure path, include `trigger-failure` anywhere in a prompt.
 |---|---|---|
 | Framework | Next.js 15 (App Router), React 19, TypeScript strict | One deployable unit for UI, API routes and webhooks; secrets stay server-side by construction |
 | Styling | Tailwind CSS v4 with a token-based design system | Every colour, radius and easing is a token in `globals.css`; components never hard-code values |
-| Database | Prisma + SQLite (default) → PostgreSQL | `npm run dev` works with zero infrastructure. The schema avoids native enums, arrays and JSON columns, so moving to Postgres is a two-line change |
+| Database | Prisma + PostgreSQL | Required. SQLite cannot work on a serverless host: the deployed filesystem is read-only and instances are discarded, so a file-backed database has nowhere to live |
 | Auth | Database-backed sessions, bcrypt, httpOnly cookies | ~200 auditable lines, no third-party account required, no beta dependencies |
 | Jobs | Job records + client polling + provider webhooks + a stale-job reaper | No Redis or worker process; nothing can get permanently stuck |
 | Storage | Driver interface: local disk (dev) or any S3-compatible bucket | Generated videos are copied into our own storage, because provider URLs expire |
 
-### Switching to PostgreSQL
+---
 
-1. In `prisma/schema.prisma`, change `provider = "sqlite"` to `"postgresql"`.
-2. Set `DATABASE_URL` to your connection string.
-3. `npm run db:push`.
+## Deploying to Netlify
 
-No application code changes.
+The repository contains a `netlify.toml` that is already correct. Connect the
+GitHub repo to Netlify and set the environment variables below.
+
+**Build command** (already set by `netlify.toml`):
+
+```
+prisma generate && prisma migrate deploy && next build
+```
+
+**Publish directory**: `.next`
+
+**Required Netlify settings**
+
+| Setting | Value |
+|---|---|
+| Build command | `prisma generate && prisma migrate deploy && next build` |
+| Publish directory | `.next` |
+| Node version | 20 (set via `NODE_VERSION` in `netlify.toml`) |
+| Plugin | `@netlify/plugin-nextjs` (declared in `netlify.toml`) |
+
+Do **not** add a catch-all redirect such as `/* → /index.html`. The Next.js
+runtime plugin generates the routing table, and a manual catch-all would shadow
+it and break every API route.
+
+### Required environment variables
+
+Set these in **Site configuration → Environment variables**, then redeploy
+(environment changes do not apply to an existing deploy).
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `DATABASE_URL` | **Yes** | PostgreSQL connection string. If you install Netlify's Neon extension it provides `NETLIFY_DATABASE_URL` instead, which is also accepted. |
+| `AUTH_SECRET` | **Yes** | Signs session metadata. Minimum 24 characters. |
+| `VIDEO_PROVIDER` | **Yes** | `fal`, `replicate`, `runway`, `luma`, `custom`, or `mock`. |
+| Provider API key | **Yes** | The key matching `VIDEO_PROVIDER` — see the table below. |
+| `STORAGE_DRIVER` | **Yes** | Must be `s3` on Netlify. Local disk is rejected because it is discarded between requests. |
+| `S3_BUCKET` | **Yes** | Bucket name. |
+| `S3_ACCESS_KEY_ID` | **Yes** | Access key. |
+| `S3_SECRET_ACCESS_KEY` | **Yes** | Secret key. |
+| `S3_ENDPOINT` | For R2/Supabase | e.g. `https://<account>.r2.cloudflarestorage.com`. Omit for AWS S3. |
+| `S3_REGION` | Optional | Defaults to `auto`. |
+| `APP_URL` | Optional | Netlify's own `URL` is used automatically. |
+
+Provider keys: `FAL_API_KEY`, `REPLICATE_API_TOKEN`, `RUNWAY_API_KEY`,
+`LUMA_API_KEY`, or `CUSTOM_VIDEO_API_URL`.
+
+Secrets are read only in server modules and are never sent to the browser;
+there are no `NEXT_PUBLIC_*` variables in this project.
+
+### After deploying
+
+Open `/setup` (or `/api/health`) on the deployed site. It lists every required
+service with a pass/fail state and names the exact variables still missing.
+`/api/health` returns HTTP 200 when ready and 503 when not, so it also works as
+an uptime check.
+
+### Why object storage is mandatory in production
+
+Generated videos are copied out of the provider (whose URLs expire) into your
+own bucket. Playback and download then **redirect to a short-lived signed URL**
+rather than streaming bytes through a function — a serverless response is capped
+at a few megabytes, so proxying a video would fail. Authorization is still
+checked on every request before a signed URL is issued.
 
 ---
 
@@ -68,8 +140,10 @@ src/
       auth/            signup, signin, signout, request-reset, reset
       generations/     create, list, detail, cancel, favorite, active (polling)
       webhooks/[provider]   provider callbacks
-      files/[...key]   authorized object streaming (with HTTP range support)
+      files/[...key]   authorized delivery: signed-URL redirect (s3) or
+                       ranged streaming (local disk)
       uploads/         reference image upload
+      health/          deployment configuration report
       me, settings, account
   components/
     ui/                design-system primitives (Button, Field, Modal, …)
@@ -213,7 +287,8 @@ fetch.
 | `npm start` | Serve the production build |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | ESLint |
-| `npm run db:push` | Sync the schema to the database |
+| `npm run db:migrate` | Create/apply a migration (development) |
+| `npm run db:deploy` | Apply pending migrations (production/CI) |
 | `npm run db:studio` | Prisma Studio |
 | `npm run db:seed` | Create the demo account |
 
